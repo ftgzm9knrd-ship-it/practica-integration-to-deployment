@@ -229,4 +229,49 @@ requests 2.25.1                      requests 2.34.2
 - Al cambiar de versión mayor (urllib3 1.x a 2.x) puede haber cambios incompatibles.
 
 
+## Parte 3 – Provenance
+1. Identificar repositorio, commit, entorno de build y workflow.
+2. Calcular el digest y generar la attestation de provenance.
+3. Firmar el artefacto y verificar la firma.
+4. Modificar el artefacto y repetir la verificación.
 
+
+### 3.1 Repositorio, commit, entorno de build y workflow
+
+**Repositorio URL:** https://github.com/ftgzm9knrd-ship-it/practica-integration-to-deployment.git
+
+**Entornos de build:**
+Compilador utilizado: Apple Clang
+Versión: 21.0.0
+Target: arm64-apple-darwin27.2.0
+
+![11b-repo-commit-entorno](images/11b-repo-commit-entorno.png)
+
+
+### 3.2 – 3.4 Firma del SBOM y detección de manipulación
+
+Se firma el SBOM de la versión actual de la aplicación (`reports/app-sbom-v2.json`) con un par de claves Cosign (v3.1.6).
+
+```bash
+cosign generate-key-pair
+shasum -a 256 reports/app-sbom-v2.json
+cosign sign-blob --key cosign.key --bundle reports/app-sbom-v2.bundle.json reports/app-sbom-v2.json
+cosign verify-blob --key cosign.pub --bundle reports/app-sbom-v2.bundle.json reports/app-sbom-v2.json
+```
+
+![12-cosign-keypair](images/12-cosign-keypair.png)
+![13-cosign-sign-verify](images/13-cosign-sign-verify.png)
+
+**Prueba de manipulación:** se copia el SBOM, se añade una línea y se verifica la copia con la firma original.
+
+| Archivo | SHA-256 | Verificación | Código de salida |
+|---|---|---|---|
+| app-sbom-v2.json | 512b3a050fc09eb68c7a703061af09acb01c0f46ad2b0f701b3b7db6711586db | Verified OK | 0 |
+| app-sbom-v2-modified.json | b3f382f2be80a5916a2463cc9ec12c1c91bfa866cc195cf254acdf7dabd46479 | Invalid signature | 1 |
+
+![14-cosign-tampering](images/14-cosign-tampering.png)
+
+**Análisis:**
+- Añadir una sola línea cambia por completo el digest, por lo que la firma deja de corresponder al contenido y la verificación falla con código de salida distinto de 0. En un pipeline, ese código bloquearía la siguiente etapa.
+- Gestión de claves: cosign.key está excluida en .gitignore y protegida con contraseña solo se publica cosign.pub. La confianza en la clave pública debe establecerse por un canal independiente: si un atacante sustituye la clave pública del repositorio, podría firmar con la suya.
+- Alcance: firmar el SBOM autentica ese archivo, no la imagen ni su proceso de build. Para saber cómo y desde qué código se construyó un artefacto se necesita la provenance (siguiente apartado).
