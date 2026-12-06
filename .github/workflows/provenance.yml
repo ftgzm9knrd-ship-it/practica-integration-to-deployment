@@ -1,0 +1,21 @@
+name: Supply chain demo
+on: [workflow_dispatch]
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package source
+        run: tar -czf robot-demo.tar.gz robot_node.py
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: robot-demo.tar.gz
+        
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robot-demo
+          path: robot-demo.tar.gz

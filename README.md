@@ -275,3 +275,9 @@ cosign verify-blob --key cosign.pub --bundle reports/app-sbom-v2.bundle.json rep
 - Añadir una sola línea cambia por completo el digest, por lo que la firma deja de corresponder al contenido y la verificación falla con código de salida distinto de 0. En un pipeline, ese código bloquearía la siguiente etapa.
 - Gestión de claves: cosign.key está excluida en .gitignore y protegida con contraseña solo se publica cosign.pub. La confianza en la clave pública debe establecerse por un canal independiente: si un atacante sustituye la clave pública del repositorio, podría firmar con la suya.
 - Alcance: firmar el SBOM autentica ese archivo, no la imagen ni su proceso de build. Para saber cómo y desde qué código se construyó un artefacto se necesita la provenance (siguiente apartado).
+
+
+**Pregunta de discusión:** ¿Una firma digital válida garantiza que el artefacto no tiene vulnerabilidades ni código malicioso?
+
+No. Una firma válida solo garantiza dos cosas: que el contenido no ha cambiado desde que se firmó y que lo firmó quien posee la clave privada. No dice nada sobre la calidad o la seguridad de lo firmado.
+
