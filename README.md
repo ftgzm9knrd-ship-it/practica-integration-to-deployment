@@ -245,6 +245,11 @@ Compilador utilizado: Apple Clang
 Versión: 21.0.0
 Target: arm64-apple-darwin27.2.0
 
+**Evidencia del build** 
+Ninguna verificable por terceros. 
+Attestation SLSA v1 verificada (ver 3.5): commit 05966938d845916939b517bb7ec66e16ba2f9341, ejecución 47713045675
+
+
 ![11b-repo-commit-entorno](images/11b-repo-commit-entorno.png)
 
 
@@ -281,3 +286,66 @@ cosign verify-blob --key cosign.pub --bundle reports/app-sbom-v2.bundle.json rep
 
 No. Una firma válida solo garantiza dos cosas: que el contenido no ha cambiado desde que se firmó y que lo firmó quien posee la clave privada. No dice nada sobre la calidad o la seguridad de lo firmado.
 
+
+### 3.2 y 3.5 Build provenance con GitHub Actions
+
+El workflow provenance.yml empaqueta robot_node.py en robot-demo.tar.gz, genera una attestation de provenance con actions/attest-build-provenance y publica el artefacto. Se ejecuta manualmente (workflow_dispatch).
+
+![15-actions-run](images/15-actions-run.png)
+![16-attestation-github](images/16-attestation-github.png)
+
+**Descarga y digest del artefacto:**
+
+```bash
+gh run download 47713045675 -n robot-demo
+shasum -a 256 robot-demo.tar.gz
+# 225a6186102f3655631759954179fa02a9253492906fab3bec668aed2c80c814
+```
+
+![17-download-digest.png](images/17-download-digest.png)
+
+**Verificación de la provenance:**
+
+```bash
+gh attestation verify robot-demo.tar.gz \
+  --repo ftgzm9knrd-ship-it/practica-integration-to-deployment \
+  --signer-workflow ftgzm9knrd-ship-it/practica-integration-to-deployment/.github/workflows/provenance.yml
+```
+
+Política aplicada en la verificación:
+
+| Criterio | Significado |
+|---|---|
+| Predicate type https://slsa.dev/provenance/v1 | Es una attestation de provenance SLSA v1 |
+| Source Repository URI | Construido desde este repositorio |
+| Subject Alternative Name | Firmado por provenance.yml desde refs/heads/main |
+| OIDC Issuer token.actions.githubusercontent.com | Identidad emitida por GitHub Actions |
+
+![18-attestation-verify-ok](images/18-attestation-verify-ok.png)
+
+**Afirmaciones** (reports/attestation-verify.json) comparadas con el repositorio:
+
+| Dato | Attestation | Repositorio / descarga | Coincide |
+|---|---|---|---|
+| Digest | sha256:225a6186…2c80c814 | shasum del artefacto descargado |
+| Commit | 05966938d845916939b517bb7ec66e16ba2f9341 | git rev-parse HEAD |
+| Workflow | .github/workflows/provenance.yml @ refs/heads/main | Workflow del repositorio |
+| Ejecución | actions/runs/47713045675/attempts/1 | Ejecución lanzada |
+
+![19-attestation-claims](images/19-attestation-claims.png)
+
+**Pruebas negativas:**
+
+| Prueba | Resultado | Código de salida | Motivo |
+|---|---|---|---|
+| Artefacto modificado (sha256:0dad9227…) | HTTP 404: Not Found | 1 | No existe ninguna attestation para ese digest |
+| Artefacto original exigiendo otro-workflow.yml | Sigstore verification failed | 1 | La attestation existe, pero no cumple la política: la firmó otro workflow |
+
+![Pruebas negativas](images/21-attestation-tampering.png)
+
+**Análisis:**
+- Firma vs provenance: en 3.4 se firmó con una clave propia (cosign.key), que hay que custodiar.
+Aquí no hay clave privada: GitHub emite una identidad temporal (OIDC) para el workflow y Sigstore firma con ella. La firma queda ligada a "este repositorio + este workflow + este commit".
+- La provenance responde a cómo se construyó, no solo a quién lo firmó: vincula el digest del artefacto con el commit de origen, el workflow y la ejecución concreta.
+- Verificar la existencia no basta: la prueba b) demuestra que un artefacto auténtico debe rechazarse si no lo produjo el workflow esperado. La verificación debe fijar el repositorio y el workflow.
+- Limitaciones: la attestation prueba el origen, no la calidad. Las actions del workflow están referenciadas por tag (@v4, @v2) en lugar de por SHA, y el workflow puede ejecutarse desde cualquier rama; ambos puntos se refuerzan en la Parte 4.
