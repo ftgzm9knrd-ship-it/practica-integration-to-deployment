@@ -1,0 +1,38 @@
+--- reports/image-v1.tsv	2026-12-06 21:51:08
++++ reports/image-v2.tsv	2026-12-06 21:51:18
+@@ -31,7 +31,7 @@
+ ca-certificates	20261130ubuntu0.26.04.1
+ catkin-pkg-modules	1.1.1
+ certifi	2026.11.20
+-chardet	4.0.0
++charset-normalizer	3.5.3
+ cmake	4.2.3-2ubuntu2
+ cmake-data	4.2.3-2ubuntu2
+ colcon-argcomplete	0.3.3
+@@ -134,7 +134,7 @@
+ grep	3.12-1
+ gzip	1.14-1~exp2ubuntu1.1
+ hostname	3.25build1
+-idna	2.10
++idna	3.21
+ importlib-metadata	8.0.0
+ inflect	7.3.1
+ inflect	7.5.0
+@@ -512,7 +512,7 @@
+ rcl-interfaces	2.4.5
+ rclpy	10.0.11
+ readline-common	8.3-4
+-requests	2.25.1
++requests	2.34.2
+ rmw-dds-common	6.0.0
+ rmw-test-fixture-implementation	0.15.8
+ roman-numerals	4.1.0
+@@ -800,7 +800,7 @@
+ ubuntu-keyring	2023.11.28.1build1
+ uncrustify	0.78.1+dfsg1-1build1
+ unique-identifier-msgs	2.8.1
+-urllib3	1.26.20
++urllib3	2.8.0
+ util-linux	2.41.3-3ubuntu2.2
+ uuid-dev	2.41.3-3ubuntu2.2
+ vcstool	0.3.0

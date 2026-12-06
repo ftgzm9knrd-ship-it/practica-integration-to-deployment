@@ -101,7 +101,7 @@ practica-integration-to-deployment/
 No. Un CVE crítico no implica necesariamente un riesgo crítico para el robot. Hay que valorar si el componente se ejecuta, si está expuesto a la red o a entradas no confiables y qué consecuencias físicas tendría. En esta imagen, la mayoría de hallazgos graves están en componentes que el nodo no usa, por lo tanto, deben eliminarse o vigilarse, porque una herramienta puede usarse por un atacante.
 
 
-## Tarea 2 – SBOM
+## Parte 2 – SBOM
 1. Generar un SBOM (CycloneDX o SPDX).
 2. Identificar nombres, versiones, licencias y relaciones de dependencia.
 3. Comparar el SBOM del repositorio con el de la imagen.
@@ -150,7 +150,7 @@ syft robot-demo:1.0 -o cyclonedx-json > reports/app-sbom-v1.json
 - El SBOM del código incluye las GitHub Actions del workflow, que también forman parte de la cadena de suministro. El @v4 es un tag, y el dueño del repositorio de la action puede moverlo a otro commit cuando quiera.
 - El SBOM de la imagen incluye cientos de paquetes del SO y de ROS 2 que no aparecen en el repositorio.
 
-### Vulnerabilidades de nuestra capa (Grype sobre `robot-demo:1.0`)
+### Vulnerabilidades de nuestra capa (Grype sobre robot-demo:1.0)
 
 Total imagen: 720 hallazgos (683 en la imagen base). 13 provienen de las dependencias Python añadidas:
 
@@ -169,5 +169,64 @@ Remediación: actualizarla (ver 2.4) o eliminarla de requirements.txt si no se n
 
 **Pregunta de discusión:** ¿Un SBOM aporta evidencia de que el software es seguro?
 No. Un SBOM es un inventario: indica qué componentes y versiones contiene el software, pero no si esos componentes son seguros. Es como la lista de ingredientes de un alimento: dice qué lleva, no si está en mal estado.
+
+### 2.4 – 2.5 Actualización de dependencia y comparación de SBOMs
+
+Se actualiza la dependencia directa a la última versión disponible y se reconstruye la imagen:
+
+```bash
+pip3 index versions requests        # última versión: 2.34.2
+echo "requests==2.34.2" > requirements.txt
+docker build -t robot-demo:2.0 .
+syft robot-demo:2.0 -o cyclonedx-json > reports/app-sbom-v2.json
+diff -u reports/image-v1.tsv reports/image-v2.tsv > reports/diff-sbom-v1-vs-v2.txt
+```
+
+**Cambios en el SBOM (4 de 816 paquetes):**
+
+| Componente | v1 | v2 | Tipo de cambio |
+|---|---|---|---|
+| requests | 2.25.1 | 2.34.2 | Actualización (directa) |
+| urllib3 | 1.26.20 | 2.8.0 | Cambio de versión mayor (transitiva) |
+| idna | 2.10 | 3.21 | Cambio de versión mayor (transitiva) |
+| chardet | 4.0.0 | – | Eliminado |
+| charset-normalizer | – | 3.5.3 | Nuevo componente |
+| certifi | 2026.11.20 | 2026.11.20 | Sin cambios |
+
+El resto de paquetes (Ubuntu y ROS 2) no cambia porque la imagen base está fijada por digest.
+
+**Árbol de dependencias:**
+
+```
+v1                                   v2
+requests 2.25.1                      requests 2.34.2
+├── urllib3 1.26.20                  ├── urllib3 2.8.0
+│   ├── certifi                      ├── idna 3.21
+│   └── idna                         ├── charset-normalizer 3.5.3
+├── idna 2.10                        └── certifi 2026.11.20
+├── chardet 4.0.0
+└── certifi 2026.11.20
+```
+
+**Licencias:** desaparece la licencia LGPL de chardet (sustituido por charset-normalizer, MIT) e idna pasa de "BSD-like" a un identificador SPDX válido (BSD-3-Clause).
+
+**Vulnerabilidades (Grype):**
+
+| | v1 | v2 |
+|---|---|---|
+| Total imagen | 720 | 707 |
+| CVE en dependencias Python de la app | 13 | 0 |
+
+
+![08-docker-build-v2](images/08-docker-build-v2.png)
+![09-diff-sbom-v1-v2](images/09-diff-sbom-v1-v2.png)
+![10-arbol-dependencias-v1-v2](images/10-arbol-dependencias-v1-v2.png)
+![11-grype-app-v2](images/11-grype-app-v2.png)
+
+**Análisis:**
+- Actualizar requirements.txt cambió cuatro componentes de la imagen, incluido uno que desaparece y otro nuevo. Las dependencias cambian sin que el repositorio las mencione, lo que confirma la necesidad de regenerar el SBOM en cada build.
+- Las 13 vulnerabilidades de nuestra capa desaparecen. Las 707 restantes pertenecen a la imagen base y deben gestionarse por separado (Parte 1).
+- Al cambiar de versión mayor (urllib3 1.x a 2.x) puede haber cambios incompatibles.
+
 
 
