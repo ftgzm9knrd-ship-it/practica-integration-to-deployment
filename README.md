@@ -32,14 +32,13 @@ practica-integration-to-deployment/
 └── images/
 ```
 
-## Tarea 1 – Análisis de dependencias (SCA)
+
+## Parte 1 – Análisis de dependencias (SCA)
 1. Identificar dependencias directas y transitivas.
 2. Escaneo automático de vulnerabilidades.
 3. Clasificar por severidad.
 4. Determinar si los componentes vulnerables se usan realmente.
 5. Proponer mitigación o remediación.
-
-**Pregunta de discusión:** ¿La presencia de un CVE crítico implica necesariamente que el robot está expuesto a un riesgo crítico?
 
 ### Resultados del escaneo de la imagen base
 
@@ -69,3 +68,106 @@ practica-integration-to-deployment/
 - `linux-libc-dev`: sin fix disponible. Excepción documentada y temporal; mantener actualizado el kernel del host; revisar en cada reconstrucción.
 - `pebble` (binario Go, CVE-2026-97054, MEDIUM): Corregido en Go 1.27.4. Reconstruir cuando la imagen base publique la actualización.
 - Paquetes Python de la imagen: 0 vulnerabilidades detectadas.
+
+### Comparación Trivy vs Grype
+
+| | Trivy 0.76.2 | Grype 0.122.1 |
+|---|---|---|
+| Fecha base de datos | 2026-12-02 | 2026-12-06 |
+| Total hallazgos | 891 | 683 |
+| CRITICAL | 13 | 4 |
+| HIGH | 140 | 41 |
+| HIGH/CRITICAL con versión corregida | 0 | 45 |
+| CVE en común | 79 | 79 |
+
+
+**Motivos de las diferencias:**
+- **`linux-libc-dev`:** Trivy reporta 153 HIGH/CRITICAL. Grype los ignora por defecto porque son cabeceras.
+- **Paquetes Python instalados por apt** (`cryptography 46.0.5`, `lxml`, `wheel`, `jaraco-context`): Grype los cruza con avisos de Python y encuentra 1 CRITICAL y 9 HIGH. Trivy los trata como paquetes de Ubuntu. Algunos pueden ser falsos positivos, ya que Ubuntu aplica parches sin cambiar la versión.
+- **Binario `/usr/bin/fzf`** (compilado con Go 1.25.0): Grype analiza la librería estándar de Go embebida (3 CRITICAL). Trivy no lo toms como binario Go.
+
+
+### Clasificación de alcanzabilidad (Grype, HIGH/CRITICAL)
+
+| Componente | Hallazgos | ¿Lo usa el nodo ROS 2? | Acción |
+|---|---|---|---|
+| `fzf` (Go stdlib 1.25.0) | 3 CRITICAL, 32 HIGH | No: herramienta interactiva de terminal | Eliminar de la imagen de producción |
+| `cryptography` 46.0.5 | 1 CRITICAL, 5 HIGH | No en este nodo; sí si se activa SROS2 (seguridad DDS) | Actualizar a ≥ 46.0.7 / verificar parche de Ubuntu |
+| `lxml`, `wheel`, `jaraco-context` | 3 HIGH | No: herramientas de build y empaquetado | Eliminar de la imagen de ejecución |
+| `linux-libc-dev` | 153 (solo Trivy) | No: cabeceras del kernel | Excepción documentada; mantener actualizado el kernel del host |
+
+**Pregunta de discusión:** ¿La presencia de un CVE crítico implica necesariamente que el robot está expuesto a un riesgo crítico? 
+
+No. Un CVE crítico no implica necesariamente un riesgo crítico para el robot. Hay que valorar si el componente se ejecuta, si está expuesto a la red o a entradas no confiables y qué consecuencias físicas tendría. En esta imagen, la mayoría de hallazgos graves están en componentes que el nodo no usa, por lo tanto, deben eliminarse o vigilarse, porque una herramienta puede usarse por un atacante.
+
+
+## Tarea 2 – SBOM
+1. Generar un SBOM (CycloneDX o SPDX).
+2. Identificar nombres, versiones, licencias y relaciones de dependencia.
+3. Comparar el SBOM del repositorio con el de la imagen.
+4. Actualizar una dependencia y regenerar el SBOM.
+5. Analizar las diferencias.
+
+**Pregunta de discusión:** ¿Un SBOM aporta evidencia de que el software es seguro?
+
+### 2.1 – 2.3 SBOM del código vs SBOM de la imagen
+
+Se construye una imagen propia (`Dockerfile`) a partir de la misma imagen base escaneada en la Parte 1, fijada por digest, añadiendo `robot_node.py` y `requirements.txt`. Así el SBOM de la imagen representa la aplicación y no solo la base.
+
+```bash
+docker build -t robot-demo:1.0 .
+syft dir:. --exclude './reports/**' --exclude './images/**' --exclude './.git/**' -o cyclonedx-json > reports/source-sbom.json
+syft robot-demo:1.0 -o cyclonedx-json > reports/app-sbom-v1.json
+```
+
+| | SBOM del código | SBOM de la imagen |
+|---|---|---|
+| Formato | CycloneDX 1.7 (Syft 1.57.2) | CycloneDX 1.7 (Syft 1.57.2) |
+| Paquetes | 4 | 816 (608 deb, 195 Python, 13 Go) |
+| Dependencia directa `requests` | 2.25.1 | 2.25.1 |
+| Dependencias transitivas | ninguna | urllib3, idna, chardet, certifi |
+| GitHub Actions del workflow | 3 | OK |
+| Paquetes del SO y de ROS 2 | OK | NOK |
+
+![03-docker-build-run](images/03-docker-build-run.png)
+![04-syft-source-vs-image](images/04-syft-source-vs-image.png)
+![05-diff-source-vs-image](images/05-diff-source-vs-image.png)
+
+**Licencias:**
+
+| Componente | Versión | Licencia |
+|---|---|---|
+| requests | 2.25.1 | Apache-2.0 |
+| urllib3 | 1.26.20 | MIT |
+| certifi | 2026.11.20 | MPL-2.0 |
+| idna | 2.10 | "BSD-like" |
+| chardet | 4.0.0 | LGPL |
+
+![06-licencias](images/06-licencias.png)
+
+**Diferencias y huecos de cobertura:**
+- El SBOM del código solo ve lo declarado en `requirements.txt`. Cuando pip install se ejecuta en el docker build, pip decide en ese momento qué versión de urllib3, idna, etc. instalar: la más nueva que sea compatible.
+- El SBOM del código incluye las GitHub Actions del workflow, que también forman parte de la cadena de suministro. El @v4 es un tag, y el dueño del repositorio de la action puede moverlo a otro commit cuando quiera.
+- El SBOM de la imagen incluye cientos de paquetes del SO y de ROS 2 que no aparecen en el repositorio.
+
+### Vulnerabilidades de nuestra capa (Grype sobre `robot-demo:1.0`)
+
+Total imagen: 720 hallazgos (683 en la imagen base). 13 provienen de las dependencias Python añadidas:
+
+| Paquete | Tipo | Nº CVE | Severidad máx. | Versión corregida |
+|---|---|---|---|---|
+| urllib3 1.26.20 | transitiva | 7 | HIGH (5) | ≥ 2.8.0 |
+| requests 2.25.1 | directa | 4 | MEDIUM | ≥ 2.33.0 |
+| idna 2.10 | transitiva | 2 | MEDIUM | ≥ 3.15 |
+
+![07-grype-app-v1](images/07-grype-app-v1.png)
+
+Los fixes de `urllib3` están en la rama 2.x, pero `requests 2.25.1` exige `urllib3 < 1.27`. La transitiva no se puede corregir sin actualizar la dependencia directa.
+
+**Alcanzabilidad:** `robot_node.py` no importa `requests`, por lo que ninguno de estos CVE es alcanzable hoy. Aun así, una dependencia instalada y no usada solo añade superficie de ataque.
+Remediación: actualizarla (ver 2.4) o eliminarla de `requirements.txt` si no se necesita.
+
+**Pregunta de discusión:** ¿Un SBOM aporta evidencia de que el software es seguro?
+No. Un SBOM es un inventario: indica qué componentes y versiones contiene el software, pero no si esos componentes son seguros. Es como la lista de ingredientes de un alimento: dice qué lleva, no si está en mal estado.
+
+

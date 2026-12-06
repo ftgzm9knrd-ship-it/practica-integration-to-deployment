@@ -1,0 +1,4 @@
+actions/attest-build-provenance	v2
+actions/checkout	v4
+actions/upload-artifact	v4
+requests	2.25.1
