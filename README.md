@@ -349,3 +349,4 @@ Aquí no hay clave privada: GitHub emite una identidad temporal (OIDC) para el w
 - La provenance responde a cómo se construyó, no solo a quién lo firmó: vincula el digest del artefacto con el commit de origen, el workflow y la ejecución concreta.
 - Verificar la existencia no basta: la prueba b) demuestra que un artefacto auténtico debe rechazarse si no lo produjo el workflow esperado. La verificación debe fijar el repositorio y el workflow.
 - Limitaciones: la attestation prueba el origen, no la calidad. Las actions del workflow están referenciadas por tag (@v4, @v2) en lugar de por SHA, y el workflow puede ejecutarse desde cualquier rama; ambos puntos se refuerzan en la Parte 4.
+
