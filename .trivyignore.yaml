@@ -1,0 +1,4 @@
+# Excepciones de vulnerabilidades aceptadas temporalmente.
+# Procedimiento: ver "Gestión de excepciones" en el README.
+# Cada excepción debe tener id, justificación (statement) y fecha de caducidad (expired_at).
+vulnerabilities: []

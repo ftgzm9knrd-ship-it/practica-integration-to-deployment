@@ -1,4 +1,4 @@
-# Práctica 2 – Software Supply Chain Security (ROS 2 Jazzy)
+# Práctica 2 – Software Supply Chain Security (ROS 2 lyrical)
 Alejandro García
 
 **Repositorio URL:** https://github.com/ftgzm9knrd-ship-it/practica-integration-to-deployment.git

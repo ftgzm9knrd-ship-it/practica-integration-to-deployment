@@ -1,0 +1,169 @@
+name: Supply chain pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Mínimo privilegio por defecto; cada job pide solo lo que necesita
+permissions:
+  contents: read
+
+env:
+  IMAGE: robot-demo:ci
+  TRIVY_VERSION: v0.76.2
+  SYFT_VERSION: v1.57.2
+  COSIGN_VERSION: v3.1.6
+
+jobs:
+  # ---------------------------------------------------------------
+  sca:
+    name: 1. SCA del código fuente
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Trivy
+        run: curl -sSfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin "$TRIVY_VERSION"
+
+      - name: Informe SCA (todas las severidades)
+        run: |
+          mkdir -p reports
+          trivy fs --scanners vuln --skip-dirs reports,images --format json --output reports/trivy-fs.json .
+          trivy fs --scanners vuln --skip-dirs reports,images .
+
+      - name: "Gate: HIGH/CRITICAL con fix en dependencias declaradas"
+        run: trivy fs --scanners vuln --skip-dirs reports,images --severity HIGH,CRITICAL --ignore-unfixed --ignorefile .trivyignore.yaml --exit-code 1 .
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sca-report
+          path: reports/
+
+  # ---------------------------------------------------------------
+  build:
+    name: 2. Build, SBOM y escaneo de la imagen
+    needs: sca
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Trivy y Syft
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin "$TRIVY_VERSION"
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin "$SYFT_VERSION"
+
+      - name: Build de la imagen
+        run: docker build -t "$IMAGE" .
+
+      - name: Empaquetar artefacto
+        run: tar -czf robot-demo.tar.gz robot_node.py
+
+      - name: SBOM de la imagen (CycloneDX)
+        run: |
+          mkdir -p reports
+          syft "docker:$IMAGE" -o cyclonedx-json > reports/sbom.json
+
+      - name: Informe de vulnerabilidades de la imagen
+        run: trivy image --format json --output reports/trivy-image.json "$IMAGE"
+
+      - name: "Gate: HIGH/CRITICAL con fix en la imagen"
+        run: trivy image --severity HIGH,CRITICAL --ignore-unfixed --ignorefile .trivyignore.yaml --exit-code 1 "$IMAGE"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-evidence
+          path: |
+            reports/
+            robot-demo.tar.gz
+
+  # ---------------------------------------------------------------
+  sign-attest:
+    name: 3. Firma y attestation
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write       # identidad OIDC para firmar sin clave privada
+      attestations: write   # publicar la attestation
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-evidence
+
+      - name: Instalar Cosign
+        run: |
+          curl -sSfL -o cosign "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+          sudo install cosign /usr/local/bin/cosign
+          cosign version
+
+      - name: Firmar el SBOM (Cosign keyless)
+        run: cosign sign-blob --yes --bundle reports/sbom.bundle.json reports/sbom.json
+
+      - name: Attestation de provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            robot-demo.tar.gz
+            reports/sbom.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-evidence
+          path: |
+            reports/
+            robot-demo.tar.gz
+
+  # ---------------------------------------------------------------
+  verify:
+    name: 4. Verificación de firma y provenance
+    needs: sign-attest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-evidence
+
+      - name: Instalar Cosign
+        run: |
+          curl -sSfL -o cosign "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+          sudo install cosign /usr/local/bin/cosign
+
+      - name: Verificar firma del SBOM
+        run: |
+          cosign verify-blob \
+            --bundle reports/sbom.bundle.json \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            reports/sbom.json
+
+      - name: Verificar provenance (repo y workflow esperados)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in robot-demo.tar.gz reports/sbom.json; do
+            gh attestation verify "$f" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/supply-chain.yml"
+          done
+
+  # ---------------------------------------------------------------
+  deploy:
+    name: 5. Deploy (simulado)
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: simulation
+    steps:
+      - name: Despliegue simulado
+        run: |
+          echo "Integridad, firma y provenance verificadas."
+          echo "Despliegue SIMULADO del commit $GITHUB_SHA en el entorno 'simulation'."
+          echo "No se despliega en un robot físico: requiere validación de seguridad funcional (safety)."
