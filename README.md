@@ -350,3 +350,123 @@ Aquí no hay clave privada: GitHub emite una identidad temporal (OIDC) para el w
 - Verificar la existencia no basta: la prueba b) demuestra que un artefacto auténtico debe rechazarse si no lo produjo el workflow esperado. La verificación debe fijar el repositorio y el workflow.
 - Limitaciones: la attestation prueba el origen, no la calidad. Las actions del workflow están referenciadas por tag (@v4, @v2) en lugar de por SHA, y el workflow puede ejecutarse desde cualquier rama; ambos puntos se refuerzan en la Parte 4.
 
+
+## Parte 4 – Integración en CI/CD
+Source → SCA → Build → SBOM → Sign → Attest → Verify → Deploy
+
+- Condiciones de fallo del pipeline.
+- SBOM y provenance guardados como artefactos.
+- Verificación obligatoria antes del despliegue.
+- Procedimiento de gestión de excepciones.
+
+> **Security gate:** un artefacto no se despliega si no se puede verificar su integridad o su provenance.
+
+### Pipeline implementado
+
+Archivo: .github/workflows/supply-chain.yml. Se ejecuta en cada push a main, en cada Pull Request hacia main y manualmente.
+
+| Job | Qué hace | Herramienta |
+|---|---|---|
+| 1. SCA del código | Escanea las dependencias declaradas (requirements.txt) | Trivy fs |
+| 2. Build, SBOM y escaneo | Construye la imagen, genera el SBOM CycloneDX y escanea la imagen | Docker, Syft, Trivy image |
+| 3. Firma y attestation | Firma el SBOM sin clave privada (OIDC) y genera provenance del artefacto y del SBOM | Cosign keyless, attest-build-provenance |
+| 4. Verificación | Verifica la firma y la provenance exigiendo este repositorio y este workflow | Cosign, gh attestation verify |
+| 5. Deploy | Despliegue simulado; solo si todo lo anterior pasa | – |
+
+Las herramientas usan versiones fijas (Trivy 0.76.2, Syft 1.57.2, Cosign 3.1.6), las mismas que en el análisis local. Cada job pide solo los permisos que necesita (`id-token: write` solo en la firma).
+
+![22-pipeline-verde](images/22-pipeline-verde.png)
+
+### Condiciones de fallo (security gates)
+
+| Condición | Job | Decisión |
+|---|---|---|
+| Vulnerabilidad HIGH/CRITICAL **con versión corregida** en las dependencias declaradas | 1 | Bloquea |
+| Vulnerabilidad HIGH/CRITICAL **con versión corregida** en la imagen construida | 2 | Bloquea |
+| Fallo al construir la imagen o al generar el SBOM | 2 | Bloquea |
+| Fallo al firmar o al generar la attestation | 3 | Bloquea |
+| Firma del SBOM inválida o de otra identidad | 4 | Bloquea |
+| Provenance inexistente, inválida o de otro repositorio/workflow | 4 | Bloquea |
+| Ejecución desde un Pull Request o una rama distinta de main | 5 | Se verifica, pero no se despliega |
+
+En la Parte 1, las 153 vulnerabilidades HIGH/CRITICAL de la imagen base (linux-libc-dev) no tienen versión corregida. Bloquear por ellas dejaría el pipeline siempre en rojo sin acción posible. La política es: **lo que tiene arreglo, bloquea; lo que no, se documenta y se revisa** en cada ejecución. Como se indica en las notas de clase.
+
+### Evidencias guardadas como artefactos
+
+Cada ejecución publica sus evidencias, incluso cuando un escaneo falla.
+sca-report: Informe Trivy del código.
+build-evidence: SBOM (sbom.json), informe Trivy de la imagen y robot-demo.tar.gz.
+signed-evidence: Lo anterior más la firma del SBOM (sbom.bundle.json).
+
+![23-pipeline-artifacts](images/23-pipeline-artifacts.png)
+
+### Verificación obligatoria antes del despliegue
+
+El job de deploy depende del de verificación. Si la firma o la provenance no se pueden verificar, el despliegue no se ejecuta. La verificación no se limita a comprobar que existe una attestation: exige el repositorio y el workflow concretos, tal como se comprobó en la prueba negativa de la Parte 3.
+
+![24-pipeline-verify](images/24-pipeline-verify.png)
+![25-pipeline-deploy](images/25-pipeline-deploy.png)
+
+Notificación en Discord:
+
+![26-discord-ok](images/26-discord-ok.png)
+
+### Prueba del security gate
+
+Se abrió un Pull Request desde la rama prueba-gate que reintroduce requests==2.25.1:
+
+Build y escaneo de imagen falla porque urllib3 1.26.20 instalada en la imagen tiene CVE HIGH con versión corregida. El resto de procesos no se llega a ejecutar porque el gate interrumpe la tarea.
+
+![27-pr-checks-fallidos](images/27-pr-checks-fallidos.png)
+![28-pipeline-bloqueado](images/28-pipeline-bloqueado.png)
+![29-gate-log](images/29-gate-log.png)
+
+Notificación en Discord:
+
+![30-discord-fallo](images/30-discord-fallo.png)
+
+El Pull Request se cerró sin fusionar. La prueba confirma que **escanear solo el código no es suficiente**.
+
+### Gestión de excepciones
+
+Cuando una vulnerabilidad bloquea el pipeline pero no puede corregirse a tiempo, se aplica este procedimiento:
+
+1. **Análisis:** se documenta la CVE, el componente, si es alcanzable desde la aplicación y su impacto en el robot (Parte 1).
+2. **Propuesta:** se abre un Pull Request que añade la excepción a .trivyignore.yaml, con justificación y fecha de caducidad obligatorias.
+3. **Aprobación:** el Pull Request debe revisarlo una persona distinta del autor.
+4. **Caducidad:** la excepción expira automáticamente (expired_at) y a partir de esa fecha el pipeline vuelve a bloquear.
+5. **Seguimiento:** antes de la caducidad se revisa si ya existe un fix, de lo contrario, se repite el proceso.
+
+
+Ejemplo de excepción:
+
+```yaml
+vulnerabilities:
+  - id: CVE-XXXX-XXXXX
+    statement: "Componente no alcanzable desde robot_node.py. Pendiente de fix del proveedor. Aprobado por <responsable> en PR #N."
+    expired_at: 2027-01-31
+```
+
+Actualmente **.trivyignore.yaml** no contiene ninguna excepción.
+
+## Pregunta final
+¿Autorizarías el despliegue de este artefacto en un robot autónomo físico? Justifica la decisión con la evidencia disponible e identifica los riesgos restantes.
+
+No. El artefacto se considera apto únicamente para una **liberación controlada en simulación**, no para el despliegue físico.
+
+### Evidencias a favor
+- Dependencias Python sin vulnerabilidades conocidas detectadas.
+- SBOM generado y firmado en cada build.
+- Integridad y provenance verificadas mediante pruebas.
+- Pipeline con controles que bloquean cambios que no cumplen los requisitos de seguridad.
+
+### Riesgos pendientes
+- Vulnerabilidades HIGH/CRITICAL en paquetes de la imagen base.
+- Diferencias de detección entre Trivy y Grype.
+- Imagen con herramientas y paquetes innecesarios para ejecución.
+- GitHub Actions referenciadas mediante tags y herramientas descargadas durante la ejecución.
+- Ausencia de monitorización del comportamiento del robot.
+
+
+Los controles de la cadena de suministro son necesarios, pero no garantizan por sí solos la seguridad de un robot físico.
+Antes del despliegue sería necesario completar las pruebas de **safety**, validar la parada de emergencia y disponer de un plan de rollback probado.
